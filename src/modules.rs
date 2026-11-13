@@ -7,7 +7,7 @@ use modular_agent_core::{
     Result, Value, async_trait, modular_agent,
 };
 use sqlx::any::{AnyArguments, AnyRow, AnyValueRef, install_default_drivers};
-use sqlx::{Any, AnyPool, Arguments, Column, Decode, Row, TypeInfo, ValueRef};
+use sqlx::{Any, AnyPool, Arguments, AssertSqlSafe, Column, Decode, Row, TypeInfo, ValueRef};
 
 static DB_MAP: OnceLock<Mutex<BTreeMap<String, AnyPool>>> = OnceLock::new();
 static DRIVERS_INSTALLED: OnceLock<()> = OnceLock::new();
@@ -115,7 +115,7 @@ fn normalize_db_url(db: &str) -> String {
     format!("sqlite:{}?mode=rwc", db)
 }
 
-fn build_sqlx_params(value: &Value) -> Result<AnyArguments<'static>> {
+fn build_sqlx_params(value: &Value) -> Result<AnyArguments> {
     let mut args = AnyArguments::default();
 
     if let Some(arr) = value.as_array() {
@@ -129,7 +129,7 @@ fn build_sqlx_params(value: &Value) -> Result<AnyArguments<'static>> {
     Ok(args)
 }
 
-fn add_value_param(args: &mut AnyArguments<'static>, value: &Value) -> Result<()> {
+fn add_value_param(args: &mut AnyArguments, value: &Value) -> Result<()> {
     let bind_result = match value {
         Value::Unit => args.add(Option::<i64>::None),
         Value::Boolean(b) => args.add(*b),
@@ -154,14 +154,10 @@ fn add_value_param(args: &mut AnyArguments<'static>, value: &Value) -> Result<()
     bind_result.map_err(|e| Error::IoError(format!("SQLx Error binding param: {}", e)))
 }
 
-async fn run_sqlx_statement(
-    pool: &AnyPool,
-    script: &str,
-    params: AnyArguments<'static>,
-) -> Result<Value> {
+async fn run_sqlx_statement(pool: &AnyPool, script: &str, params: AnyArguments) -> Result<Value> {
     if script_returns_rows(script) {
         // Use fetch_all for SELECT-like queries
-        let rows: Vec<AnyRow> = sqlx::query_with(script, params)
+        let rows: Vec<AnyRow> = sqlx::query_with(AssertSqlSafe(script), params)
             .fetch_all(pool)
             .await
             .map_err(|e| Error::IoError(format!("SQLx Error: {}", e)))?;
@@ -188,7 +184,7 @@ async fn run_sqlx_statement(
         }))
     } else {
         // Use execute for INSERT/UPDATE/DELETE
-        let result = sqlx::query_with(script, params)
+        let result = sqlx::query_with(AssertSqlSafe(script), params)
             .execute(pool)
             .await
             .map_err(|e| Error::IoError(format!("SQLx Error: {}", e)))?;
