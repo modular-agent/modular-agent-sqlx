@@ -71,3 +71,47 @@ Selects specific columns from a table result.
 - **Outputs**: `array`
 - **Config**:
   - `cols` - Comma-separated column names
+
+## Vector Search (feature `vec`)
+
+With the `vec` feature, [sqlite-vec](https://github.com/asg017/sqlite-vec) is
+linked statically and registered with every SQLite connection, so `vec0` virtual
+tables are available to all modules, `SQLx Script` included. Embeddings are bound
+as little-endian `f32` blobs, the format `vec0` stores.
+
+These modules work with SQLite databases only.
+
+### Vector Upsert
+
+Stores documents and their embeddings, replacing any document with the same `id`.
+The table is created on first use, sized to the first embedding.
+
+- **Inputs**: `doc` - A document object (or array) with `id`, `embedding`, and column fields
+- **Outputs**: `table` - `rows_affected`
+- **Config**:
+  - `db` - Database connection string
+  - `table` - Vector table name (default: `vectors`)
+  - `metadata` - Filterable columns, e.g. `kind text, ts integer` (required in every document)
+  - `auxiliary` - Stored-only columns, e.g. `text text`
+  - `distance_metric` - `cosine` (default), `l2`, or `l1`
+
+### Vector Delete
+
+Deletes documents by `id`.
+
+- **Inputs**: `id` - An id string or an array of them
+- **Outputs**: `table` - `rows_affected`
+- **Config**: `db`, `table`
+
+### Vector Search
+
+Finds the nearest documents to a query embedding.
+
+- **Inputs**: `embedding` - A query embedding, or `{"embedding": ..., "params": [...]}`
+  where `params` fill the `?` placeholders in `filter`
+- **Outputs**: `table` - The selected columns plus `distance`, nearest first
+- **Config**:
+  - `db`, `table`
+  - `limit` - Maximum number of results (default: 10)
+  - `filter` - SQL condition on metadata columns, e.g. `kind = ? AND ts >= ?`
+  - `columns` - Columns to return (default: `*`)
