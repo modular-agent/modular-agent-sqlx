@@ -2,3 +2,5 @@
 
 pub mod display;
 pub mod modules;
+#[cfg(feature = "vec")]
+pub mod vector;

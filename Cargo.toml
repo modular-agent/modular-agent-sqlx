@@ -1,6 +1,6 @@
 [package]
 name = "modular-agent-sqlx"
-version = "0.8.1"
+version = "0.9.0"
 description = "SQLx Modules for Modular Agent"
 authors = ["Akira Ishino <akira@lumilab.jp>"]
 edition = "2024"
@@ -12,9 +12,17 @@ im = "15.1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.9", features = ["any", "sqlite", "mysql", "postgres", "runtime-tokio"] }
+# Same range as sqlx-sqlite 0.9, so both resolve to the one bundled SQLite that
+# sqlite-vec registers itself into.
+libsqlite3-sys = { version = ">=0.30.1, <0.38", default-features = false, optional = true }
+sqlite-vec = { version = "0.1.9", optional = true }
 
 modular-agent-core = { path = "../../crates/modular-agent-core" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [features]
 default = ["image"]
 image = []
+vec = ["dep:libsqlite3-sys", "dep:sqlite-vec"]

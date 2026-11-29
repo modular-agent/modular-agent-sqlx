@@ -56,7 +56,9 @@ impl AsModule for SqlxScriptModule {
     }
 }
 
-async fn get_pool(db: &str) -> Result<AnyPool> {
+pub(crate) async fn get_pool(db: &str) -> Result<AnyPool> {
+    #[cfg(feature = "vec")]
+    crate::vector::register_sqlite_vec()?;
     // Install database drivers on first use
     DRIVERS_INSTALLED.get_or_init(install_default_drivers);
 
@@ -129,14 +131,15 @@ fn build_sqlx_params(value: &Value) -> Result<AnyArguments> {
     Ok(args)
 }
 
-fn add_value_param(args: &mut AnyArguments, value: &Value) -> Result<()> {
+pub(crate) fn add_value_param(args: &mut AnyArguments, value: &Value) -> Result<()> {
     let bind_result = match value {
         Value::Unit => args.add(Option::<i64>::None),
         Value::Boolean(b) => args.add(*b),
         Value::Integer(i) => args.add(*i),
         Value::Number(n) => args.add(*n),
         Value::String(s) => args.add(s.as_ref().clone()),
-        Value::Array(_) | Value::Object(_) | Value::Tensor(_) => {
+        Value::Tensor(t) => args.add(tensor_to_blob(t)),
+        Value::Array(_) | Value::Object(_) => {
             let json = serde_json::to_string(&value.to_json()).unwrap_or_default();
             args.add(json)
         }
@@ -152,6 +155,12 @@ fn add_value_param(args: &mut AnyArguments, value: &Value) -> Result<()> {
     };
 
     bind_result.map_err(|e| Error::IoError(format!("SQLx Error binding param: {}", e)))
+}
+
+/// Packs a tensor as little-endian f32 bytes, the layout sqlite-vec stores
+/// float vectors in.
+pub(crate) fn tensor_to_blob(tensor: &[f32]) -> Vec<u8> {
+    tensor.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
 async fn run_sqlx_statement(pool: &AnyPool, script: &str, params: AnyArguments) -> Result<Value> {
@@ -193,7 +202,7 @@ async fn run_sqlx_statement(pool: &AnyPool, script: &str, params: AnyArguments) 
     }
 }
 
-fn rows_affected_to_table(rows_affected: u64) -> Value {
+pub(crate) fn rows_affected_to_table(rows_affected: u64) -> Value {
     let rows_affected = i64::try_from(rows_affected).unwrap_or(i64::MAX);
     let headers = Value::array(Vector::unit(Value::string("rows_affected")));
     let row = Value::array(Vector::unit(Value::integer(rows_affected)));
@@ -249,7 +258,7 @@ fn sqlx_row_to_value(row: &AnyRow) -> Result<Value> {
     Ok(Value::array(cells))
 }
 
-fn sqlx_value_ref_to_value(value: AnyValueRef<'_>) -> Value {
+pub(crate) fn sqlx_value_ref_to_value(value: AnyValueRef<'_>) -> Value {
     if value.is_null() {
         return Value::unit();
     }
@@ -430,5 +439,46 @@ impl AsModule for SelectModule {
         } else {
             self.output(ctx, PORT_ARRAY, Value::array(arr)).await
         }
+    }
+}
+
+#[cfg(all(test, feature = "vec"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn script_binds_tensors_as_vec0_vectors() {
+        let path = std::env::temp_dir().join(format!(
+            "modular-agent-sqlx-script-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let pool = get_pool(&path.display().to_string()).await.unwrap();
+
+        let run = async |script: &str, value: Value| {
+            let params = build_sqlx_params(&value).unwrap();
+            run_sqlx_statement(&pool, script, params).await.unwrap()
+        };
+        run(
+            "CREATE VIRTUAL TABLE v USING vec0(embedding float[2])",
+            Value::unit(),
+        )
+        .await;
+        run(
+            "INSERT INTO v(rowid, embedding) VALUES (1, ?)",
+            Value::tensor(vec![0.25, 0.5]),
+        )
+        .await;
+        let result = run(
+            "SELECT vec_to_json(embedding) FROM v WHERE embedding MATCH ? AND k = 1",
+            Value::tensor(vec![0.25, 0.5]),
+        )
+        .await;
+
+        let rows = result.get_array("rows").unwrap();
+        assert_eq!(
+            rows[0].as_array().unwrap()[0],
+            Value::string("[0.250000,0.500000]")
+        );
     }
 }
