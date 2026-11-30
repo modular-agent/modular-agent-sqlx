@@ -6,7 +6,4 @@ available_features:
 default_features:
   - image
   - vec
-conflicts:
-  - with: modular-agent-cozodb
-    reason: sqlite3 native link conflict
 default_for: [desktop, cli]
