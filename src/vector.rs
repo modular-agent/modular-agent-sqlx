@@ -130,7 +130,7 @@ impl AsModule for VectorUpsertModule {
             Some(arr) => arr.iter().collect(),
             None => vec![&value],
         };
-        let pool = get_pool(&config.get_string_or_default(CONFIG_DB)).await?;
+        let pool = get_pool(self.ma(), &config.get_string_or_default(CONFIG_DB)).await?;
 
         let rows_affected = upsert_docs(&pool, &table, &schema, &docs).await?;
         self.output(ctx, PORT_TABLE, rows_affected_to_table(rows_affected))
@@ -177,7 +177,7 @@ impl AsModule for VectorDeleteModule {
         let config = self.configs()?;
         let table = config.get_string_or_default(CONFIG_TABLE);
         let ids = ids_of(&value)?;
-        let pool = get_pool(&config.get_string_or_default(CONFIG_DB)).await?;
+        let pool = get_pool(self.ma(), &config.get_string_or_default(CONFIG_DB)).await?;
 
         let rows_affected = delete_ids(&pool, &table, &ids).await?;
         self.output(ctx, PORT_TABLE, rows_affected_to_table(rows_affected))
@@ -244,7 +244,7 @@ impl AsModule for VectorSearchModule {
             filter: config.get_string_or_default(CONFIG_FILTER),
             columns: config.get_string_or(CONFIG_COLUMNS, "*"),
         };
-        let pool = get_pool(&config.get_string_or_default(CONFIG_DB)).await?;
+        let pool = get_pool(self.ma(), &config.get_string_or_default(CONFIG_DB)).await?;
 
         let table = search_nearest(
             &pool,
@@ -571,15 +571,19 @@ fn blob_to_tensor(raw: AnyValueRef<'_>) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use modular_agent_core::Resource;
+
     use super::*;
 
-    async fn test_pool(name: &str) -> AnyPool {
+    async fn test_pool(name: &str) -> Resource<AnyPool> {
         let path = std::env::temp_dir().join(format!(
             "modular-agent-sqlx-vec-{name}-{}.db",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
-        get_pool(&path.display().to_string()).await.unwrap()
+        get_pool(&ModularAgent::new(), &path.display().to_string())
+            .await
+            .unwrap()
     }
 
     fn doc(id: &str, embedding: &[f32], kind: &str, ts: i64, text: &str) -> Value {

@@ -1,15 +1,18 @@
-use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use im::{Vector, hashmap};
 use modular_agent_core::{
     AsModule, Error, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
-    Result, Value, async_trait, modular_agent,
+    Resource, ResourceOptions, Result, Value, async_trait, modular_agent,
 };
 use sqlx::any::{AnyArguments, AnyRow, AnyValueRef, install_default_drivers};
 use sqlx::{Any, AnyPool, Arguments, AssertSqlSafe, Column, Decode, Row, TypeInfo, ValueRef};
 
-static DB_MAP: OnceLock<Mutex<BTreeMap<String, AnyPool>>> = OnceLock::new();
+/// How long a pool outlives its last user: a module takes it for one
+/// statement.
+const POOL_IDLE: Duration = Duration::from_secs(60);
+
 static DRIVERS_INSTALLED: OnceLock<()> = OnceLock::new();
 
 static CATEGORY: &str = "DB/SQLx";
@@ -47,7 +50,7 @@ impl AsModule for SqlxScriptModule {
         if script.is_empty() {
             return Ok(());
         }
-        let pool = get_pool(&config.get_string_or_default(CONFIG_DB)).await?;
+        let pool = get_pool(self.ma(), &config.get_string_or_default(CONFIG_DB)).await?;
 
         let params = build_sqlx_params(&value)?;
         let value = run_sqlx_statement(&pool, &script, params).await?;
@@ -56,27 +59,30 @@ impl AsModule for SqlxScriptModule {
     }
 }
 
-pub(crate) async fn get_pool(db: &str) -> Result<AnyPool> {
+/// The pool for `db`, shared by the modules that name the same database and
+/// closed when none has used it for a while. An in-memory database is kept
+/// until shutdown instead: closing it would lose what it holds.
+pub(crate) async fn get_pool(ma: &ModularAgent, db: &str) -> Result<Resource<AnyPool>> {
     #[cfg(feature = "vec")]
     crate::vector::register_sqlite_vec()?;
     // Install database drivers on first use
     DRIVERS_INSTALLED.get_or_init(install_default_drivers);
 
-    let db_map = DB_MAP.get_or_init(|| Mutex::new(BTreeMap::new()));
-    if let Some(pool) = db_map.lock().unwrap().get(db).cloned() {
-        return Ok(pool);
-    }
-
     let url = normalize_db_url(db);
-    let pool = AnyPool::connect(&url)
-        .await
-        .map_err(|e| Error::IoError(format!("SQLx Error creating pool: {}", e)))?;
-
-    let mut map_guard = db_map.lock().unwrap();
-    let entry = map_guard
-        .entry(db.to_string())
-        .or_insert_with(|| pool.clone());
-    Ok(entry.clone())
+    let idle = if url.contains(":memory:") || url.contains("mode=memory") {
+        Duration::MAX
+    } else {
+        POOL_IDLE
+    };
+    let options = ResourceOptions::new()
+        .idle(idle)
+        .close(|pool: AnyPool| async move { pool.close().await });
+    ma.resource_with(url.clone(), options, || async {
+        AnyPool::connect(&url)
+            .await
+            .map_err(|e| Error::IoError(format!("SQLx Error creating pool: {}", e)))
+    })
+    .await
 }
 
 /// Normalize database URL to sqlx format.
@@ -453,7 +459,9 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
-        let pool = get_pool(&path.display().to_string()).await.unwrap();
+        let pool = get_pool(&ModularAgent::new(), &path.display().to_string())
+            .await
+            .unwrap();
 
         let run = async |script: &str, value: Value| {
             let params = build_sqlx_params(&value).unwrap();
